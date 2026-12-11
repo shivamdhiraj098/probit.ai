@@ -1,6 +1,6 @@
 # Probit — Daily Marketing Research & Autonomous 60s Video Engine
 
-Probit turns peer-reviewed marketing research papers into daily bite-sized insights in a **Flutter** app and **100% autonomously** produces and publishes a 60-second animated vertical video every morning to **YouTube Shorts**, **Instagram Reels**, and **LinkedIn**—running on **$0/month** infrastructure via GitHub Actions.
+Probit turns peer-reviewed marketing research papers into daily bite-sized insights and **100% autonomously** produces and publishes a 60-second animated vertical video every morning to **YouTube Shorts**, **Instagram Reels**, and **LinkedIn**—running on **$0/month** infrastructure via GitHub Actions.
 
 ---
 
