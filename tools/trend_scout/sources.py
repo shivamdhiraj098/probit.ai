@@ -17,7 +17,7 @@ from typing import Any, Dict, List
 
 logger = logging.getLogger("probit.trend_scout.sources")
 
-USER_AGENT = "ProbitTrendScout/1.0 (+https://github.com/shivamdhiraj098/probit)"
+USER_AGENT = "ProbitTrendScout/1.0 (+https://github.com/shivamdhiraj098/probit.ai)"
 REQUEST_TIMEOUT = 12
 
 

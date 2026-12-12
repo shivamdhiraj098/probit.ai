@@ -33,7 +33,7 @@ def _trigger_sunday_video_workflow() -> Dict[str, Any]:
     ).decode("utf-8")
     token = [l.split("=", 1)[1] for l in cred.splitlines() if l.startswith("password=")][0]
     req = urllib.request.Request(
-        "https://api.github.com/repos/shivamdhiraj098/probit/actions/workflows/daily_video_pipeline.yml/dispatches",
+        "https://api.github.com/repositories/1375534575/actions/workflows/daily_video_pipeline.yml/dispatches",
         data=json.dumps({
             "ref": "main",
             "inputs": {"mode": "sunday_trend", "force": True},
