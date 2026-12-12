@@ -1,14 +1,12 @@
-"""12-16 Micro-Beat Word-Synced Storyboard & Script Generator for Probit Videos.
+"""25-Beat Word-Synced Storyboard & Script Generator for Probit Videos.
 
-Breaks every 45-58 second simple-English research story into 12-16 rapid visual beats
-(2-4 seconds each) where EVERY phrase has:
-- A bold top keyword stamp (`topStamp`, e.g., "IN 2023", "4 EXPERIMENTS", "TRUST +")
+Breaks every 48-58 second simple-English research story (Mon-Sat) or Sunday Wildcard
+Trend Idea into **25 rapid visual beats** (~1.8-2.4 seconds each, 4-8 words per beat)
+where EVERY phrase has:
+- A bold top keyword stamp (`topStamp`, e.g., "IN 2023", "4 STUDIES", "TRUST +")
 - Literal visual action (`visualAction`) showing human figures & props matching the exact words
 - Timed pop-in cues (`popCues`) tied to specific trigger words in the narration, driving both
   visual reveals (symbols, crosses, checkmarks, counters) and synced pop/ding/whoosh SFX.
-
-Flow (simple everyday English):
-  Intro (who + when) -> What Happened in the study -> What Was Proved -> Takeaway -> End
 """
 
 import json
@@ -133,12 +131,72 @@ def _split_into_short_phrases(text: str, max_words: int = 12) -> List[str]:
     return phrases
 
 
+def _expand_to_25_beats(scenes: List[StoryScene], target: int = 25) -> List[StoryScene]:
+    """Expand fallback micro-beats into exactly `target` (25) crisp rapid visual beats."""
+    cue_cycle = [
+        "human_chat", "crowd_row", "split_compare", "meter_rise",
+        "experiment_lab", "lightbulb_action", "cross_out", "crowd_celebrate", "badge_stamp",
+    ]
+    out = list(scenes)
+    while len(out) < target:
+        # Split the longest non-outro beat into two snappy rapid beats
+        best_idx = -1
+        best_words = 0
+        for i, sc in enumerate(out[:-1]):
+            wc = len(sc.narration.split())
+            if wc > best_words:
+                best_words = wc
+                best_idx = i
+        if best_idx == -1 or best_words < 6:
+            # Add a crisp visual transition beat right before outro
+            pos = len(out) - 1
+            out.insert(
+                pos,
+                StoryScene(
+                    sceneNumber=pos + 1,
+                    role="takeaway",
+                    headline="Try This Today",
+                    topStamp="TEST IT",
+                    visualCue=cue_cycle[pos % len(cue_cycle)],
+                    visualAction="A smiling creator tests a bold new idea on a glowing screen while an audience nods.",
+                    popCues=[PopCue(triggerWord="test", label="✓", sfx="pop")],
+                    narration="Test this simple shift right away.",
+                ),
+            )
+            continue
+
+        orig = out[best_idx]
+        words = orig.narration.split()
+        mid = len(words) // 2
+        left_text = " ".join(words[:mid]).strip()
+        right_text = " ".join(words[mid:]).strip()
+        right_trigger = re.sub(r"[^A-Za-z0-9]", "", words[mid]) or "now"
+        next_cue = cue_cycle[(best_idx + len(out)) % len(cue_cycle)]
+
+        left_sc = orig.model_copy(update={"narration": left_text})
+        right_sc = StoryScene(
+            sceneNumber=orig.sceneNumber + 1,
+            role=orig.role,
+            headline=orig.headline,
+            topStamp=orig.topStamp,
+            visualCue=next_cue,
+            visualAction=orig.visualAction + " Camera punches in as the human character reacts energetically.",
+            popCues=[PopCue(triggerWord=right_trigger, label="✦", sfx="pop")],
+            narration=right_text,
+        )
+        out[best_idx : best_idx + 1] = [left_sc, right_sc]
+
+    for idx, sc in enumerate(out[:target], start=1):
+        sc.sceneNumber = idx
+    return out[:target]
+
+
 def _build_fallback_storyboard(
     concept: Dict[str, Any],
     style: Dict[str, Any],
     day_number: int,
 ) -> VideoStoryboard:
-    """Deterministic 12-beat micro-storyboard used in dry-run or if Gemini fails."""
+    """Deterministic 25-beat micro-storyboard used in dry-run or if Gemini fails."""
     title = concept.get("title") or "How Simple Brand Choices Shape Decisions"
     summary = (concept.get("summary") or "").strip()
     takeaway = (concept.get("takeaway") or "Use clear, human, research-backed ideas in your marketing.").strip()
@@ -283,7 +341,7 @@ def _build_fallback_storyboard(
             f"Source: {citation}\nDay {day_number}/{total_styles} • {style['name']} Animation Style"
         ),
         hashtags=["#MarketingScience", "#ConsumerPsychology", "#Shorts", "#Reels", "#Probit"],
-        scenes=scenes,
+        scenes=_expand_to_25_beats(scenes, target=25),
     )
 
 
@@ -293,9 +351,9 @@ def generate_storyboard(
     day_number: int,
     dry_run: bool = False,
 ) -> VideoStoryboard:
-    """Generate a 12-16 micro-beat simple-English storyboard with literal visual-action sync."""
+    """Generate a 25-beat simple-English storyboard with literal visual-action sync."""
     if dry_run:
-        logger.info("[Dry-Run] Generating deterministic 12-beat storyboard without Gemini API call.")
+        logger.info("[Dry-Run] Generating deterministic 25-beat storyboard without Gemini API call.")
         return _build_fallback_storyboard(concept, style, day_number)
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -315,8 +373,8 @@ def generate_storyboard(
     skill_context = get_script_skill_context(style)
     skill_block = f"\n{skill_context}\n" if skill_context else ""
 
-    prompt = f"""You are a viral animated explainer director (like the creators of rapid-cut animated Shorts where EVERY spoken phrase has a literal matching visual gag & pop-in SFX).
-Break this research paper into **12 to 16 rapid visual beats** (EXACTLY 12, 13, 14, 15, or 16 beats; total 115-150 words across all beats, 7-13 words per beat = 2.5-4.0 seconds per beat!).
+    prompt = f"""You are a viral animated explainer director (like the creators of ultra-fast rapid-cut animated Shorts where EVERY 2-second spoken phrase has a literal matching visual gag & pop-in SFX).
+Break this research paper into **EXACTLY 25 rapid visual beats** (total 125-155 words across all 25 beats, **4-7 words per beat = 1.8-2.4 seconds per beat!**).
 {skill_block}
 PAPER DATA (ONLY use facts from here — never invent numbers or fake studies):
 - Title: {concept.get('title')}
@@ -329,12 +387,12 @@ PAPER DATA (ONLY use facts from here — never invent numbers or fake studies):
 - Other fields: {json.dumps(extra_fields, default=str)[:1500]}
 - Animation style today: Day {day_number}/{total_styles} - {style['name']} ({style['category']}, engine={style.get('engine', 'canvas2d')})
 
-MANDATORY SIMPLE-ENGLISH STORY FLOW (across 12-16 beats):
-- Beats 1-3 (`role="intro"`): Simple-English intro of the paper + WHO did it + WHEN (year published).
-- Beats 4-6 (`role="what_happened"`): WHAT HAPPENED in the paper/study (what the researchers did, tested, or counted — strictly from PAPER DATA).
-- Beats 7-10 (`role="findings"`): WHAT WAS PROVED / FOUND in crystal-clear everyday English.
-- Beats 11-13 (`role="takeaway"`): Simple, practical real-world takeaway.
-- Last Beat (`role="outro"`): `narration` MUST be exactly: "{STANDARD_OUTRO}"
+MANDATORY SIMPLE-ENGLISH STORY FLOW (across EXACTLY 25 rapid beats):
+- Beats 1-5 (`role="intro"`): Ultra-snappy hook + simple-English intro of the paper + WHO did it + WHEN (year published).
+- Beats 6-11 (`role="what_happened"`): WHAT HAPPENED in the paper/study (what the researchers did, tested, or counted — strictly from PAPER DATA).
+- Beats 12-19 (`role="findings"`): WHAT WAS PROVED / FOUND in crystal-clear everyday English (fast punchy contrasts!).
+- Beats 20-24 (`role="takeaway"`): Simple, practical real-world takeaway broken into crisp punchy steps.
+- Beat 25 (`role="outro"`): `narration` MUST be exactly: "{STANDARD_OUTRO}"
 
 NON-NEGOTIABLE VISUAL & WORD-SYNC RULES:
 1. **MANDATORY HUMAN FIGURES + OTHER ELEMENTS IN EVERY SINGLE BEAT**:
@@ -393,8 +451,8 @@ Return ONLY valid JSON:
                 )
                 raw = json.loads(response.text)
                 scenes = [StoryScene(**s) for s in raw["scenes"]]
-                if len(scenes) < 12 or len(scenes) > 16:
-                    raise ValueError(f"Expected 12-16 rapid visual beats, got {len(scenes)}")
+                if len(scenes) < 20 or len(scenes) > 28:
+                    raise ValueError(f"Expected ~25 rapid visual beats (20-28), got {len(scenes)}")
                 # Ensure numbering & exact outro narration
                 for idx, sc in enumerate(scenes, start=1):
                     sc.sceneNumber = idx
@@ -554,7 +612,7 @@ def _build_fallback_trend_storyboard(
             f"Day {day_number}/{total_styles} • {style['name']} Animation Style"
         ),
         hashtags=["#MarketingTrends", "#ConsumerPsychology", "#SundayWildcard", "#Shorts", "#Reels", "#Probit"],
-        scenes=scenes,
+        scenes=_expand_to_25_beats(scenes, target=25),
     )
 
 
@@ -564,9 +622,9 @@ def generate_trend_storyboard(
     day_number: int,
     dry_run: bool = False,
 ) -> VideoStoryboard:
-    """Generate a 12-16 rapid visual beat storyboard for Sunday's greenlit Viral/Unconventional Trend Idea."""
+    """Generate a 25-beat rapid visual storyboard for Sunday's greenlit Viral/Unconventional Trend Idea."""
     if dry_run:
-        logger.info("[Dry-Run] Generating deterministic 12-beat Sunday Trend storyboard without Gemini API call.")
+        logger.info("[Dry-Run] Generating deterministic 25-beat Sunday Trend storyboard without Gemini API call.")
         return _build_fallback_trend_storyboard(idea, style, day_number)
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -581,7 +639,7 @@ def generate_trend_storyboard(
     skill_block = f"\n{skill_context}\n" if skill_context else ""
 
     prompt = f"""You are a viral animated explainer & creative director creating Probit's **Sunday Wildcard Video** (a 60-second animated breakdown of the week's #1 unconventional idea in **video direction, reelography, cuts/angles/scripts for a predetermined vibe — funny, motivational, sales/buy, or likes/comments/virality — content strategy, ad campaigns, filmography, storytelling & creativity**).
-Break this greenlit trend idea into **12 to 16 rapid visual beats** (EXACTLY 12, 13, 14, 15, or 16 beats; total 115-150 words across all beats, 7-13 words per beat = 2.5-4.0 seconds per beat!).
+Break this greenlit trend idea into **EXACTLY 25 rapid visual beats** (total 125-155 words across all 25 beats, **4-7 words per beat = 1.8-2.4 seconds per beat!**).
 {skill_block}
 GREENLIT SUNDAY TREND IDEA (ONLY use facts grounded here — never invent fake statistics!):
 - Title: {idea.get('title')}
@@ -594,12 +652,12 @@ GREENLIT SUNDAY TREND IDEA (ONLY use facts grounded here — never invent fake s
 - Takeaway: {idea.get('takeaway')}
 - Animation style today: Day {day_number}/{total_styles} - {style['name']} ({style['category']}, engine={style.get('engine', 'canvas2d')})
 
-MANDATORY SIMPLE-ENGLISH STORY FLOW (across 12-16 beats):
-- Beats 1-3 (`role="intro"`): Scroll-stopping hook naming the target vibe/creative problem + crediting where creators/marketers are talking about this ({source_name}).
-- Beats 4-6 (`role="what_happened"`): Break down the exact unconventional video structure, cuts, camera angles, script formula, or campaign move!
-- Beats 7-10 (`role="findings"`): Show WHY it works psychologically (contrast the boring default vs. the winning creative/direction choice!).
-- Beats 11-13 (`role="takeaway"`): Clear, immediately usable blueprint creators can copy on their very next shoot/reel/campaign.
-- Last Beat (`role="outro"`): `narration` MUST be exactly: "{STANDARD_OUTRO}"
+MANDATORY SIMPLE-ENGLISH STORY FLOW (across EXACTLY 25 rapid beats):
+- Beats 1-5 (`role="intro"`): Ultra-snappy scroll-stopping hook naming the target vibe/creative problem + crediting where creators/marketers are talking about this ({source_name}).
+- Beats 6-11 (`role="what_happened"`): Break down the exact unconventional video structure, cuts, camera angles, script formula, or campaign move beat by beat!
+- Beats 12-19 (`role="findings"`): Show WHY it works psychologically (fast visual contrasts between the boring default vs. the winning creative/direction choice!).
+- Beats 20-24 (`role="takeaway"`): Clear, immediately usable blueprint creators can copy on their very next shoot/reel/campaign.
+- Beat 25 (`role="outro"`): `narration` MUST be exactly: "{STANDARD_OUTRO}"
 
 NON-NEGOTIABLE VISUAL & WORD-SYNC RULES:
 1. **MANDATORY HUMAN FIGURES + OTHER ELEMENTS IN EVERY SINGLE BEAT**:
@@ -654,8 +712,8 @@ Return ONLY valid JSON:
                 )
                 raw = json.loads(response.text)
                 scenes = [StoryScene(**s) for s in raw["scenes"]]
-                if len(scenes) < 12 or len(scenes) > 16:
-                    raise ValueError(f"Expected 12-16 rapid visual beats, got {len(scenes)}")
+                if len(scenes) < 20 or len(scenes) > 28:
+                    raise ValueError(f"Expected ~25 rapid visual beats (20-28), got {len(scenes)}")
                 for idx, sc in enumerate(scenes, start=1):
                     sc.sceneNumber = idx
                 scenes[-1].role = "outro"

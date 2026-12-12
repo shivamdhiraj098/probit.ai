@@ -253,14 +253,14 @@ def mix_sound_design(
     ]
     mix_inputs = ["[vo]", "[bed]"]
 
-    # Build synced micro-SFX events (capped at 28 events for clean, fast FFmpeg graphs)
+    # Build synced micro-SFX events (up to 48 events so all 25 rapid beats get crisp word-synced SFX)
     events = list(sfx_events or [])
     if not events:
         cursor = 0.0
         for d in scene_durations[:-1]:
             cursor += d
             events.append({"time": cursor, "sfx": "whoosh"})
-    events = events[:28]
+    events = events[:48]
 
     for i, ev in enumerate(events):
         t_ms = max(0, int(float(ev.get("time", 0)) * 1000))
@@ -2044,9 +2044,9 @@ def build_animation_html(
       window.__renderStats.fallbackFrames++;
     }}
 
-    if (localT < 0.14) {{
+    if (localT < 0.08) {{
       const fadeCtx = (IS_THREEJS && overlayCtx) ? overlayCtx : ctx;
-      fadeCtx.fillStyle = `rgba(0,0,0,${{(1 - localT / 0.14) * 0.32}})`;
+      fadeCtx.fillStyle = `rgba(0,0,0,${{(1 - localT / 0.08) * 0.20}})`;
       fadeCtx.fillRect(0, 0, W, H);
     }}
 
@@ -2121,7 +2121,7 @@ def render_video(
     """Audio-First Word-Synced Renderer:
     1. Synthesizes edge-tts audio & captures exact millisecond WordBoundary timestamps FIRST.
     2. Resolves every popCue triggerWord to exact millisecond triggerTime / globalTime.
-    3. Codes all 12-16 beat animations with those exact cue timestamps.
+    3. Codes all 25 rapid beat animations with those exact cue timestamps.
     4. Mixes ambient music bed + word-synced pop/ding/cross/whoosh SFX.
     5. Records 1080x1920 animation via Playwright and muxes final MP4 via FFmpeg.
     """
@@ -2129,7 +2129,7 @@ def render_video(
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     if dry_run:
-        durations = [max(2.2, len(s.narration.split()) / 2.8) for s in storyboard.scenes]
+        durations = [max(1.5, len(s.narration.split()) / 2.8) for s in storyboard.scenes]
         beat_timings, _ = resolve_beat_timings(storyboard, durations, [[] for _ in durations])
         scene_js_bodies = generate_scene_renderers(
             storyboard, style, dry_run=True, beat_timings=beat_timings
@@ -2165,7 +2165,7 @@ def render_video(
         sfx_events=global_sfx_events,
     )
 
-    # 3. Code 12-16 beat-synced visual animations WITH exact millisecond cue timings
+    # 3. Code 25 rapid beat-synced visual animations WITH exact millisecond cue timings
     scene_js_bodies = generate_scene_renderers(
         storyboard, style, dry_run=False, beat_timings=beat_timings
     )

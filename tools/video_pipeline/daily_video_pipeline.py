@@ -188,7 +188,7 @@ def run_daily_video_pipeline(
         f"Style='{style['name']}' (engine={style.get('engine', 'canvas2d')})"
     )
 
-    # 3. Generate 60-second 12-16 rapid visual beat storyboard
+    # 3. Generate 60-second 25 rapid visual beat storyboard
     if is_sunday_trend and sunday_idea is not None:
         storyboard = generate_trend_storyboard(sunday_idea, style, day_number=day_number, dry_run=dry_run)
     else:

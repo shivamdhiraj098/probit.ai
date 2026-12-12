@@ -26,4 +26,4 @@ Run:
 python -m tools.trend_scout.greenlight --pick <NUMBER> --json
 ```
 Add `--trigger-now` if today is already Sunday IST or if the user asks to generate & upload it immediately.
-Otherwise, Sunday's automated 09:30 AM IST run (`daily_video_pipeline.yml`) will automatically pick up `app_config/sunday_greenlight`, generate the 12–16 beat cue-synced video with human figures + props, upload it, and mark it `published: true`.
+Otherwise, Sunday's automated 09:30 AM IST run (`daily_video_pipeline.yml`) will automatically pick up `app_config/sunday_greenlight`, generate the 25-beat cue-synced video with human figures + props, upload it, and mark it `published: true`.

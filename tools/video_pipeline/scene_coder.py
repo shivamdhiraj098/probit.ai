@@ -1,9 +1,9 @@
 """Beat-Synced AI-Coded Full-Screen Animation Generator (Canvas 2D + Three.js 3D).
 
-Receives 12-16 rapid visual beats WITH exact millisecond durations and resolved
-`popCues` timestamps (from edge-tts WordBoundary events) so Gemini codes literal,
-word-synced visual animations where characters, symbols, crosses, and props pop in
-at the exact millisecond the narrator speaks each keyword.
+Receives ~25 rapid visual beats WITH exact millisecond durations and resolved
+`popCues` timestamps (from edge-tts WordBoundary events) and codes them in clean
+batches (up to 13 beats per Gemini call to avoid token truncation & timeouts),
+guaranteeing mandatory human figures + concrete story elements in 100% of beats.
 """
 
 import json
@@ -160,8 +160,17 @@ ARGUMENTS IN EVERY BEAT FUNCTION BODY:
 - `helpers.drawTrustMeter(ctx, x, y, w, h, ratio, style, label)`
 - `helpers.drawParticles(ctx, W, H, t, color, shape, count)`"""
 
-        prompt = f"""You are an elite viral animated-explainer coder.
-Write custom, LITERAL, WORD-SYNCED full-screen animation code for each of the {num_scenes} rapid visual beats (2-4 seconds each).
+        batch_size = 13
+        all_raw_funcs: List[str] = []
+        total_batches = (num_scenes + batch_size - 1) // batch_size
+
+        for b_idx in range(0, num_scenes, batch_size):
+            batch_spec = scenes_spec[b_idx : b_idx + batch_size]
+            batch_num = (b_idx // batch_size) + 1
+            batch_len = len(batch_spec)
+
+            prompt = f"""You are an elite viral animated-explainer coder.
+Write custom, LITERAL, WORD-SYNCED full-screen animation code for this batch of {batch_len} rapid visual beats (batch {batch_num}/{total_batches} of a {num_scenes}-beat high-paced Short, ~1.8-2.4 seconds per beat!).
 {skill_block}
 ART STYLE TODAY:
 - Style Name: {style['name']} ({style['category']})
@@ -169,8 +178,8 @@ ART STYLE TODAY:
 - Art Direction: {style['art_direction']}
 - Palette: bg={style['bg']}, surface={style['surface']}, primary={style['primary']}, secondary={style['secondary']}, accent={style['accent']}, text={style['text']}
 
-BEATS WITH EXACT WORD-BOUNDARY CUE TIMESTAMPS:
-{json.dumps(scenes_spec, indent=2)}
+BEATS IN THIS BATCH WITH EXACT WORD-BOUNDARY CUE TIMESTAMPS:
+{json.dumps(batch_spec, indent=2)}
 
 {engine_spec}
 
@@ -182,56 +191,65 @@ CRITICAL LITERAL-SYNC & HUMAN-PRESENCE RULES (NON-NEGOTIABLE):
 2. Each beat MUST visually act out the EXACT words in `narration` & `visualAction` — NEVER generic filler!
 3. Whenever `cues` has items, use `if (cues[k] && cues[k].active)` + `helpers.springPop(cues[k].age)` or `helpers.drawCuePop(...)` / `helpers.drawCrowd(...)` so symbols, characters, crosses (`✕`), or checkmarks (`✓`) pop in at the EXACT millisecond the narrator says `triggerWord`!
 4. Keep main character artwork inside y=340..1360 (top 0..320 is reserved for the bold topStamp banner, bottom 1420..1920 is reserved for synced subtitles).
-5. Pure synchronous JavaScript (no external images, no async, no DOM). Keep each beat's function concise (15-45 lines) so all {num_scenes} beats fit cleanly in valid JSON!
+5. Pure synchronous JavaScript (no external images, no async, no DOM). Keep each beat's function crisp and concise (12-30 lines) so all {batch_len} beats in this batch fit cleanly in valid JSON!
 
-Return ONLY valid JSON:
+Return ONLY valid JSON with EXACTLY {batch_len} items in `sceneFunctions`:
 {{
   "sceneFunctions": [
-    "// JS body for beat 1",
-    "// JS body for beat 2",
+    "// JS body for beat {batch_spec[0]['sceneNumber']}",
     ...
   ]
 }}"""
 
-        raw = None
-        for model_id in (
-            "gemini-4-hydrogen",
-            "gemini-3.6-flash",
-            "gemini-3.8-flash",
-            "gemini-3.7-flash",
-            "gemini-3.5-flash-lite",
-        ):
-            for attempt in (1, 2):
-                try:
-                    response = client.models.generate_content(
-                        model=model_id,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.5,
-                        ),
-                    )
-                    raw = json.loads(response.text)
-                    logger.info(f"Coded {num_scenes} beat-synced scenes using {model_id}.")
+            raw = None
+            for model_id in (
+                "gemini-4-hydrogen",
+                "gemini-3.6-flash",
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.5-flash-lite",
+            ):
+                for attempt in (1, 2):
+                    try:
+                        response = client.models.generate_content(
+                            model=model_id,
+                            contents=prompt,
+                            config=types.GenerateContentConfig(
+                                response_mime_type="application/json",
+                                temperature=0.5,
+                            ),
+                        )
+                        parsed = json.loads(response.text)
+                        parsed_funcs = (parsed.get("sceneFunctions") or []) if isinstance(parsed, dict) else []
+                        if len(parsed_funcs) < max(1, batch_len - 2):
+                            raise ValueError(
+                                f"Expected ~{batch_len} sceneFunctions in batch {batch_num}/{total_batches}, got {len(parsed_funcs)}"
+                            )
+                        raw = parsed
+                        logger.info(
+                            f"Coded batch {batch_num}/{total_batches} ({len(parsed_funcs)}/{batch_len} beat-synced scenes) using {model_id}."
+                        )
+                        break
+                    except Exception as model_exc:
+                        logger.warning(
+                            f"Scene coding batch {batch_num}/{total_batches} with {model_id} (attempt {attempt}/2) failed ({model_exc})."
+                        )
+                        if attempt == 1 and ("503" in str(model_exc) or "UNAVAILABLE" in str(model_exc)):
+                            time.sleep(2.5)
+                            continue
+                        break
+                if raw is not None:
                     break
-                except Exception as model_exc:
-                    logger.warning(
-                        f"Scene coding with {model_id} (attempt {attempt}/2) failed ({model_exc})."
-                    )
-                    if attempt == 1 and ("503" in str(model_exc) or "UNAVAILABLE" in str(model_exc)):
-                        time.sleep(2.5)
-                        continue
-                    break
-            if raw is not None:
-                break
-        if raw is None:
-            raise RuntimeError("All Gemini models failed for scene coding.")
 
-        funcs = raw.get("sceneFunctions") or []
+            batch_funcs = (raw.get("sceneFunctions") or []) if isinstance(raw, dict) else []
+            for local_i in range(batch_len):
+                fn_code = batch_funcs[local_i] if local_i < len(batch_funcs) and isinstance(batch_funcs[local_i], str) else ""
+                all_raw_funcs.append(fn_code)
+
         validated: List[str] = []
         injected_count = 0
         for idx in range(num_scenes):
-            body = _strip_code_fences(funcs[idx]) if idx < len(funcs) and isinstance(funcs[idx], str) else ""
+            body = _strip_code_fences(all_raw_funcs[idx]) if idx < len(all_raw_funcs) else ""
             body = _sanitize_js_typos(body)
             if _is_safe_js_body(body):
                 role = storyboard.scenes[idx].role if idx < len(storyboard.scenes) else "findings"
