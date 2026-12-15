@@ -1,12 +1,14 @@
 """25-Beat Word-Synced Storyboard & Script Generator for Probit Videos.
 
-Breaks every 48-58 second simple-English research story (Mon-Sat) or Sunday Wildcard
-Trend Idea into **25 rapid visual beats** (~1.8-2.4 seconds each, 4-8 words per beat)
-where EVERY phrase has:
-- A bold top keyword stamp (`topStamp`, e.g., "IN 2023", "4 STUDIES", "TRUST +")
-- Literal visual action (`visualAction`) showing human figures & props matching the exact words
-- Timed pop-in cues (`popCues`) tied to specific trigger words in the narration, driving both
-  visual reveals (symbols, crosses, checkmarks, counters) and synced pop/ding/whoosh SFX.
+Uses a **Write-Whole-Then-Slice** pipeline built for 1-take continuous voiceover:
+1. Picks 50% Format A ("The Everyday Moment") / 50% Format B ("The A/B Quiz") across the week.
+2. Anchors every paper to ONE concrete real-world moment/object (coffee shop, checkout page,
+   Instagram ad, restaurant menu) — banning dry academic jargon ("consumers", "firms", etc.).
+3. Hooks the viewer FIRST, then credits the study year & researchers naturally in 1 quick beat
+   mid-story (never sentence 1).
+4. Writes ONE continuous ~130-word conversational spoken script FIRST, then slices that exact
+   script sequentially into **25 rapid visual beats** (~4-7 words per beat) for seamless 1-take
+   continuous TTS snapped to exact word timestamps.
 """
 
 import json
@@ -14,7 +16,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -61,11 +63,47 @@ class VideoStoryboard(BaseModel):
     styleName: str
     dayNumber: int
     totalStyles: int = len(ANIMATION_STYLES)
+    scriptFormat: str = Field(
+        default="everyday_moment",
+        description="everyday_moment (Format A, 50%) | ab_quiz (Format B, 50%) | sunday_trend",
+    )
+    concreteExample: str = Field(
+        default="",
+        description="Concrete real-world moment/object anchoring the entire script",
+    )
+    fullScript: str = Field(
+        default="",
+        description="Continuous ~130-word spoken script recorded in 1 seamless TTS take",
+    )
     citation: str
     youtubeTitle: str
     captionDescription: str
     hashtags: List[str] = Field(default_factory=list)
     scenes: List[StoryScene]
+
+
+def select_script_format(day_number: int) -> str:
+    """Alternate cleanly 50% Format A (Everyday Moment) / 50% Format B (A/B Quiz) every week."""
+    return "everyday_moment" if (int(day_number) % 2 == 1) else "ab_quiz"
+
+
+def _finalize_continuous_beats(scenes: List[StoryScene]) -> Tuple[List[StoryScene], str]:
+    """Normalize 25 beat slices so joining them produces one seamless continuous spoken script."""
+    cleaned: List[StoryScene] = []
+    for idx, sc in enumerate(scenes, start=1):
+        nar = re.sub(r"\s+", " ", (sc.narration or "").strip())
+        cleaned.append(sc.model_copy(update={"sceneNumber": idx, "narration": nar}))
+
+    if cleaned:
+        cleaned[-1].role = "outro"
+        cleaned[-1].narration = STANDARD_OUTRO
+        if len(cleaned) >= 2:
+            prev_nar = cleaned[-2].narration.rstrip()
+            if prev_nar and prev_nar[-1] not in ".!?":
+                cleaned[-2].narration = prev_nar + "."
+
+    joined = " ".join(s.narration for s in cleaned if s.narration)
+    return cleaned, joined
 
 
 def _primary_source(concept: Dict[str, Any]) -> Dict[str, Any]:
@@ -196,135 +234,158 @@ def _build_fallback_storyboard(
     style: Dict[str, Any],
     day_number: int,
 ) -> VideoStoryboard:
-    """Deterministic 25-beat micro-storyboard used in dry-run or if Gemini fails."""
+    """Deterministic 25-beat micro-storyboard (50% Format A / 50% Format B) used in dry-run or fallback."""
     title = concept.get("title") or "How Simple Brand Choices Shape Decisions"
     summary = (concept.get("summary") or "").strip()
-    takeaway = (concept.get("takeaway") or "Use clear, human, research-backed ideas in your marketing.").strip()
+    takeaway = (concept.get("takeaway") or "Use clear, human details in your next message.").strip()
     evidence = (concept.get("evidenceSummary") or "").strip()
     citation = _extract_citation(concept)
     facts = _research_facts(concept)
     total_styles = len(ANIMATION_STYLES)
+    fmt = select_script_format(day_number)
     year_label = facts["year"] or f"DAY {day_number}"
+    study_credit = (
+        f"A {facts['year']} study by {facts['researchers']} put this to the test."
+        if facts["year"]
+        else f"{facts['researchers']} ran real tests to find out why."
+    )
 
     ev_phrases = _split_into_short_phrases(evidence, 11)
     sum_phrases = _split_into_short_phrases(summary, 11)
     tk_phrases = _split_into_short_phrases(takeaway, 11)
 
-    p_ev1 = ev_phrases[0] if len(ev_phrases) > 0 else "They tested how real people react to different brand experiences."
-    p_ev2 = ev_phrases[1] if len(ev_phrases) > 1 else "Each group saw a carefully controlled version of the interaction."
-    p_ev3 = ev_phrases[2] if len(ev_phrases) > 2 else "Then researchers measured trust, feelings, and real buying actions."
+    p_ev1 = ev_phrases[0] if len(ev_phrases) > 0 else "They watched how real shoppers reacted to two different experiences."
+    p_ev2 = ev_phrases[1] if len(ev_phrases) > 1 else "Half saw the cold usual version, while the other half saw the human version."
+    p_ev3 = ev_phrases[2] if len(ev_phrases) > 2 else "Then they tracked trust, clicks, and who actually came back."
 
-    p_f1 = sum_phrases[0] if len(sum_phrases) > 0 else title
-    p_f2 = sum_phrases[1] if len(sum_phrases) > 1 else "Small human details created a huge difference in how people responded."
-    p_f3 = sum_phrases[2] if len(sum_phrases) > 2 else "The cold, robotic approach lost attention almost immediately."
-    p_f4 = sum_phrases[3] if len(sum_phrases) > 3 else "Meanwhile, the warm, responsive version built much stronger brand loyalty."
+    p_f1 = sum_phrases[0] if len(sum_phrases) > 0 else "Small human details completely flipped how people decided."
+    p_f2 = sum_phrases[1] if len(sum_phrases) > 1 else "The cold, stiff option lost people in just seconds."
+    p_f3 = sum_phrases[2] if len(sum_phrases) > 2 else "Meanwhile, the warm, clear option won way more loyalty."
 
-    p_t1 = tk_phrases[0] if len(tk_phrases) > 0 else takeaway
-    p_t2 = tk_phrases[1] if len(tk_phrases) > 1 else "Apply this simple shift to your brand starting today."
+    p_t1 = tk_phrases[0] if tk_phrases else takeaway
+    p_t2 = tk_phrases[1] if len(tk_phrases) > 1 else "Try this tiny shift on your very next page or message."
 
-    scenes = [
+    if fmt == "ab_quiz":
+        concrete = "Two brands facing the exact same checkout-page customer moment"
+        opening_scenes = [
+            StoryScene(
+                sceneNumber=1, role="intro", headline="Quick Quiz", topStamp="OPTION A OR B?",
+                visualCue="split_compare",
+                visualAction="A curious shopper looks at two glowing phone screens labeled A and B floating side by side.",
+                popCues=[PopCue(triggerWord="Two", label="A vs B", sfx="whoosh")],
+                narration="Two shops show you the exact same product on your phone.",
+            ),
+            StoryScene(
+                sceneNumber=2, role="intro", headline="Option A vs B", topStamp="WHICH WINS?",
+                visualCue="human_chat",
+                visualAction="Left side shows a stiff corporate clerk holding a grey sign; right side shows a smiling barista holding a warm sign.",
+                popCues=[
+                    PopCue(triggerWord="formal", label="A", sfx="pop"),
+                    PopCue(triggerWord="human", label="B", sfx="pop"),
+                ],
+                narration="Shop A sounds super formal, while Shop B sounds warm and human.",
+            ),
+            StoryScene(
+                sceneNumber=3, role="intro", headline="The Surprise", topStamp="PLOT TWIST",
+                visualCue="lightbulb_action",
+                visualAction="A surprised person taps their chin as a bold checkmark bursts over Option B and a red cross hits A.",
+                popCues=[PopCue(triggerWord="guess", label="?", sfx="pop"), PopCue(triggerWord="wrong", label="✕", sfx="cross")],
+                narration="Most marketers guess A wins, yet they are completely wrong.",
+            ),
+        ]
+    else:
+        concrete = "Scrolling an Instagram ad and tapping into a brand's checkout page"
+        opening_scenes = [
+            StoryScene(
+                sceneNumber=1, role="intro", headline="Picture This", topStamp="PICTURE THIS",
+                visualCue="human_chat",
+                visualAction="An everyday shopper scrolls their glowing phone at a cozy coffee shop counter, pausing on an ad.",
+                popCues=[PopCue(triggerWord="Imagine", label="★", sfx="pop")],
+                narration="Imagine you are scrolling your phone and a brand catches your eye.",
+            ),
+            StoryScene(
+                sceneNumber=2, role="intro", headline="The Instant Gut Check", topStamp="IN 2 SECONDS",
+                visualCue="crowd_row",
+                visualAction="Three everyday shoppers react instantly—two frown and swipe away while one smiles and leans closer.",
+                popCues=[PopCue(triggerWord="seconds", label="2s", sfx="pop")],
+                narration="Within two seconds, your brain decides whether to trust them or swipe away.",
+            ),
+            StoryScene(
+                sceneNumber=3, role="intro", headline="The Hidden Trigger", topStamp="WHY IT HAPPENS",
+                visualCue="lightbulb_action",
+                visualAction="A glowing lightbulb pops above a shopper's head as floating hearts and red warning flags split apart.",
+                popCues=[PopCue(triggerWord="tiny", label="!", sfx="ding")],
+                narration="And the tiny trigger behind that choice surprises almost every marketer.",
+            ),
+        ]
+
+    scenes = opening_scenes + [
         StoryScene(
-            sceneNumber=1, role="intro", headline="Meet The Paper", topStamp=year_label,
-            visualCue="human_chat",
-            visualAction="A curious everyday person holds up a glowing research journal as sparkles burst outward.",
-            popCues=[PopCue(triggerWord=facts["year"] or "study", label=year_label, sfx="pop")],
-            narration=f"In {facts['year']}, a groundbreaking marketing study changed how brands think." if facts["year"] else "A groundbreaking marketing study changed how brands think.",
-        ),
-        StoryScene(
-            sceneNumber=2, role="intro", headline="Who Did It", topStamp="THE RESEARCHERS",
-            visualCue="crowd_row",
-            visualAction="Three distinctly dressed researchers step forward one by one holding notebooks and clipboards.",
-            popCues=[
-                PopCue(triggerWord="researchers", label="★", sfx="pop"),
-                PopCue(triggerWord="study", label="PAPER", sfx="ding"),
-            ],
-            narration=f"{facts['researchers']} ran this study on {title.rstrip('.!?').lower()}.",
-        ),
-        StoryScene(
-            sceneNumber=3, role="intro", headline="Published In", topStamp=facts["journal"][:18].upper() if facts["journal"] else "PEER REVIEWED",
+            sceneNumber=4, role="what_happened", headline="The Study Credit", topStamp=year_label,
             visualCue="badge_stamp",
-            visualAction="A golden seal stamps onto an illustrated academic journal while two observers nod in approval.",
-            popCues=[PopCue(triggerWord="published", label="✓", sfx="ding")],
-            narration=f"Their work was published in the {facts['journal']}." if facts["journal"] else "Their findings passed strict academic peer review.",
+            visualAction="A researcher steps beside the shopper holding a bright notebook as a crisp year badge stamps in.",
+            popCues=[PopCue(triggerWord=facts["year"] or "study", label=year_label, sfx="pop")],
+            narration=study_credit,
         ),
         StoryScene(
-            sceneNumber=4, role="what_happened", headline="Inside The Study", topStamp="WHAT HAPPENED",
+            sceneNumber=5, role="what_happened", headline="Inside The Test", topStamp="THE TEST",
             visualCue="experiment_lab",
-            visualAction="Four differently dressed participants walk into a bright study room one by one as numbered bubbles pop above their heads.",
-            popCues=[
-                PopCue(triggerWord="tested", label="1", sfx="pop"),
-                PopCue(triggerWord="people", label="2", sfx="pop"),
-            ],
-            narration=f"Here is what happened in the study. {p_ev1}",
+            visualAction="Four differently dressed shoppers step up to a test counter as numbered bubbles pop over them.",
+            popCues=[PopCue(triggerWord="shoppers", label="1", sfx="pop")],
+            narration=p_ev1,
         ),
         StoryScene(
-            sceneNumber=5, role="what_happened", headline="Two Groups Tested", topStamp="THE TEST",
+            sceneNumber=6, role="what_happened", headline="Two Versions", topStamp="SIDE BY SIDE",
             visualCue="split_compare",
-            visualAction="Split screen: left group stares at a cold grey screen; right group chats excitedly with a warm glowing interface.",
-            popCues=[
-                PopCue(triggerWord="group", label="A vs B", sfx="whoosh"),
-            ],
+            visualAction="Split screen: left group sees a stiff grey card; right group lights up at a friendly colorful card.",
+            popCues=[PopCue(triggerWord="half", label="50/50", sfx="whoosh")],
             narration=p_ev2,
         ),
         StoryScene(
-            sceneNumber=6, role="what_happened", headline="Measuring Reactions", topStamp="MEASURED",
+            sceneNumber=7, role="what_happened", headline="What They Tracked", topStamp="TRACKED",
             visualCue="meter_rise",
-            visualAction="A researcher with a clipboard watches a clock tick while three live gauge bars pulse upward.",
-            popCues=[
-                PopCue(triggerWord="measured", label="DATA", sfx="pop"),
-                PopCue(triggerWord="trust", label="♥", sfx="ding"),
-            ],
+            visualAction="A researcher with a clipboard watches a live trust gauge climb while shoppers tap their phones.",
+            popCues=[PopCue(triggerWord="trust", label="♥", sfx="ding")],
             narration=p_ev3,
         ),
         StoryScene(
-            sceneNumber=7, role="findings", headline="What They Proved", topStamp="THE RESULT",
+            sceneNumber=8, role="findings", headline="The Big Discovery", topStamp="THE RESULT",
             visualCue="lightbulb_action",
-            visualAction="A bright discovery burst radiates behind the main character as a bold checkmark stamps into place.",
-            popCues=[PopCue(triggerWord="proved", label="✓", sfx="ding")],
-            narration=f"And here is what they proved. {p_f1}",
+            visualAction="A bright discovery burst lights up behind a smiling shopper as a green checkmark stamps in.",
+            popCues=[PopCue(triggerWord="flipped", label="✓", sfx="ding")],
+            narration=p_f1,
         ),
         StoryScene(
-            sceneNumber=8, role="findings", headline="Why It Worked", topStamp="KEY DISCOVERY",
-            visualCue="human_chat",
-            visualAction="A smiling customer leans toward their glowing phone as floating hearts and connection rings drift between them and a brand mascot.",
-            popCues=[PopCue(triggerWord="difference", label="↑", sfx="pop")],
+            sceneNumber=9, role="findings", headline="What Flopped", topStamp="WHAT FAILED",
+            visualCue="cross_out",
+            visualAction="A bored shopper walks away from a cold grey storefront as a bold red cross stamps overhead.",
+            popCues=[PopCue(triggerWord="cold", label="✕", sfx="cross")],
             narration=p_f2,
         ),
         StoryScene(
-            sceneNumber=9, role="findings", headline="What Failed", topStamp="WHAT FAILED",
-            visualCue="cross_out",
-            visualAction="Three stiff robotic figures appear in a row and bold red X crosses stamp over them one by one with crisp pops.",
-            popCues=[
-                PopCue(triggerWord="cold", label="✕", sfx="cross"),
-                PopCue(triggerWord="lost", label="✕", sfx="cross"),
-            ],
+            sceneNumber=10, role="findings", headline="What Won", topStamp="BIG WINNER",
+            visualCue="crowd_celebrate",
+            visualAction="A crowd of four happy shoppers cheer as a golden loyalty meter rockets to the top.",
+            popCues=[PopCue(triggerWord="loyalty", label="↑", sfx="ding")],
             narration=p_f3,
         ),
         StoryScene(
-            sceneNumber=10, role="findings", headline="The Winning Way", topStamp="LOYALTY ↑",
-            visualCue="crowd_celebrate",
-            visualAction="A crowd of four diverse happy customers cheer as a golden trust meter shoots to the top.",
-            popCues=[
-                PopCue(triggerWord="warm", label="♥", sfx="pop"),
-                PopCue(triggerWord="loyalty", label="100%", sfx="ding"),
-            ],
-            narration=p_f4,
-        ),
-        StoryScene(
-            sceneNumber=11, role="takeaway", headline="Simple Takeaway", topStamp="TAKEAWAY",
+            sceneNumber=11, role="takeaway", headline="Use It Today", topStamp="STEAL THIS",
             visualCue="lightbulb_action",
-            visualAction="A confident creator points up to a glowing golden lightbulb illuminating ideas above nodding listeners.",
-            popCues=[PopCue(triggerWord="takeaway", label="✦", sfx="ding")],
-            narration=f"The simple takeaway: {p_t1}",
+            visualAction="A smiling creator tweaks a checkout screen on their laptop while a customer gives a thumbs up.",
+            popCues=[PopCue(triggerWord="shift", label="✦", sfx="ding")],
+            narration=f"{p_t1} {p_t2}",
         ),
         StoryScene(
             sceneNumber=12, role="outro", headline="See You Tomorrow", topStamp=f"DAY {day_number}/{total_styles}",
             visualCue="outro_wave",
             visualAction="The friendly host waves cheerfully to the viewer as glowing stars rise and a follow button pulses below.",
             popCues=[PopCue(triggerWord="Follow", label="FOLLOW", sfx="ding")],
-            narration=f"{p_t2} {STANDARD_OUTRO}" if len(p_t2.split()) <= 8 else STANDARD_OUTRO,
+            narration=STANDARD_OUTRO,
         ),
     ]
+
+    final_scenes, joined_script = _finalize_continuous_beats(_expand_to_25_beats(scenes, target=25))
 
     return VideoStoryboard(
         conceptId=concept.get("id", "unknown"),
@@ -333,6 +394,9 @@ def _build_fallback_storyboard(
         styleName=style["name"],
         dayNumber=day_number,
         totalStyles=total_styles,
+        scriptFormat=fmt,
+        concreteExample=concrete,
+        fullScript=joined_script,
         citation=citation,
         youtubeTitle=f"{title[:70]} #Shorts",
         captionDescription=(
@@ -341,7 +405,7 @@ def _build_fallback_storyboard(
             f"Source: {citation}\nDay {day_number}/{total_styles} • {style['name']} Animation Style"
         ),
         hashtags=["#MarketingScience", "#ConsumerPsychology", "#Shorts", "#Reels", "#Probit"],
-        scenes=_expand_to_25_beats(scenes, target=25),
+        scenes=final_scenes,
     )
 
 
@@ -364,6 +428,7 @@ def generate_storyboard(
     citation = _extract_citation(concept)
     facts = _research_facts(concept)
     total_styles = len(ANIMATION_STYLES)
+    script_format = select_script_format(day_number)
     extra_fields = {
         k: concept.get(k)
         for k in ("keyFindings", "findings", "limitations", "evidenceLevel", "professionalApplications")
@@ -373,10 +438,24 @@ def generate_storyboard(
     skill_context = get_script_skill_context(style)
     skill_block = f"\n{skill_context}\n" if skill_context else ""
 
-    prompt = f"""You are a viral animated explainer director (like the creators of ultra-fast rapid-cut animated Shorts where EVERY 2-second spoken phrase has a literal matching visual gag & pop-in SFX).
-Break this research paper into **EXACTLY 25 rapid visual beats** (total 125-155 words across all 25 beats, **4-7 words per beat = 1.8-2.4 seconds per beat!**).
+    if script_format == "ab_quiz":
+        format_block = f"""TODAY'S MANDATORY SCRIPT FORMAT — **FORMAT B: THE A/B QUIZ ("Which One Wins?")**:
+- **Beats 1-5 (`role="intro"`)**: Drop the viewer straight into a vivid, everyday 2-choice game anchored to your concrete real-world object/moment! Show Option A vs. Option B side by side, ask "Which one wins?", and reveal the surprising winner. **DO NOT mention researchers, studies, or the publication year in Beats 1-5!**
+- **Beats 6-11 (`role="what_happened"`)**: NOW (after the viewer is hooked!) naturally drop the study credit in ONE quick beat (mentioning {facts['researchers']}{', ' + facts['year'] if facts['year'] else ''}) and show how they tested Option A vs. Option B on real people (strictly from PAPER DATA).
+- **Beats 12-19 (`role="findings"`)**: Explain **WHY** the winning option beat the losing option in dead-simple everyday English, contrasting how our brains react to A vs. B.
+- **Beats 20-24 (`role="takeaway"`)**: One crystal-clear rule viewers can steal for their next ad, store, menu, or page—ending Beat 24 with a clean period.
+- **Beat 25 (`role="outro"`)**: `narration` MUST be exactly: "{STANDARD_OUTRO}" """
+    else:
+        format_block = f"""TODAY'S MANDATORY SCRIPT FORMAT — **FORMAT A: THE EVERYDAY MOMENT ("Picture This…")**:
+- **Beats 1-5 (`role="intro"`)**: Drop the viewer straight into a 1-second relatable real-life moment (e.g., ordering coffee, staring at a checkout page, scrolling an Instagram ad, reading a restaurant menu) + the surprising human reaction that happens right there. **DO NOT mention researchers, studies, or the publication year in Beats 1-5!**
+- **Beats 6-11 (`role="what_happened"`)**: NOW (after the viewer is hooked!) naturally drop the study credit in ONE quick beat (mentioning {facts['researchers']}{', ' + facts['year'] if facts['year'] else ''}) and show how they put this everyday moment to the test (strictly from PAPER DATA).
+- **Beats 12-19 (`role="findings"`)**: Explain what the test proved and **WHY** it happens in crystal-clear everyday English—always staying anchored to your concrete real-world example!
+- **Beats 20-24 (`role="takeaway"`)**: One practical, immediately usable tip viewers can apply today—ending Beat 24 with a clean period.
+- **Beat 25 (`role="outro"`)**: `narration` MUST be exactly: "{STANDARD_OUTRO}" """
+
+    prompt = f"""You are an elite viral animated explainer writer & director whose Shorts feel effortless to follow—like a smart friend telling you a mind-blowing story over coffee while 25 crisp visual cuts pop in sync with every phrase.
 {skill_block}
-PAPER DATA (ONLY use facts from here — never invent numbers or fake studies):
+PAPER DATA (ONLY use facts & numbers grounded here — never invent fake statistics!):
 - Title: {concept.get('title')}
 - Researchers / authors: {facts['authors']}
 - Published Year: {facts['year'] or 'Not specified'}
@@ -387,30 +466,43 @@ PAPER DATA (ONLY use facts from here — never invent numbers or fake studies):
 - Other fields: {json.dumps(extra_fields, default=str)[:1500]}
 - Animation style today: Day {day_number}/{total_styles} - {style['name']} ({style['category']}, engine={style.get('engine', 'canvas2d')})
 
-MANDATORY SIMPLE-ENGLISH STORY FLOW (across EXACTLY 25 rapid beats):
-- Beats 1-5 (`role="intro"`): Ultra-snappy hook + simple-English intro of the paper + WHO did it + WHEN (year published).
-- Beats 6-11 (`role="what_happened"`): WHAT HAPPENED in the paper/study (what the researchers did, tested, or counted — strictly from PAPER DATA).
-- Beats 12-19 (`role="findings"`): WHAT WAS PROVED / FOUND in crystal-clear everyday English (fast punchy contrasts!).
-- Beats 20-24 (`role="takeaway"`): Simple, practical real-world takeaway broken into crisp punchy steps.
-- Beat 25 (`role="outro"`): `narration` MUST be exactly: "{STANDARD_OUTRO}"
+=====================================================================
+3-STEP WRITE-WHOLE-THEN-SLICE PROCESS (STRICTLY FOLLOW IN ORDER!)
+=====================================================================
+**STEP 1 — MANDATORY CONCRETE REAL-WORLD EXAMPLE (`concreteExample`)**:
+- Before writing a single word of script, anchor this paper to ONE specific everyday real-world object or moment (a coffee shop counter, an online checkout page, an Instagram ad, a restaurant menu, a sneaker shelf, a support chat, a movie ticket screen, etc.).
+- NEVER talk about abstract "consumers", "firms", "entities", or "stimuli"! Always say "you", "shoppers", "a coffee shop", "a checkout page", "a brand", or "people".
+- STRICTLY BANNED JARGON: `consumers`, `firms`, `empirical`, `methodology`, `statistically significant`, `cognitive fluency`, `moderating effect`, `construct`, `utilize`, `subsequent`, `post-failure`, `hedonic`, `utilitarian`, `heterogeneity`. Translate every academic concept into plain 6th-grade everyday words!
+
+**STEP 2 — WRITE ONE CONTINUOUS ~130-WORD SPOKEN SCRIPT FIRST (`fullScript`)**:
+- Write the ENTIRE spoken voiceover as ONE smooth, natural, connected paragraph (120–145 words total, ending with `"{STANDARD_OUTRO}"`).
+- Every sentence MUST logically flow into the next when read aloud in ONE continuous take! No robotic bullet-point fragments!
+- Keep sentences short, punchy, and crystal clear so anyone half-asleep scrolling Shorts understands the entire point on the first listen.
+- **CRITICAL**: Do NOT start sentence 1 with "In 2023, researchers..."! Hook the viewer first inside the Everyday Moment or A/B Quiz, and drop the study year/researchers naturally in ONE brief sentence mid-story!
+
+**STEP 3 — SLICE `fullScript` INTO EXACTLY 25 RAPID VISUAL BEATS (`scenes`)**:
+- Slice your exact `fullScript` sequentially from start to finish into **EXACTLY 25 beats** (4–7 words per beat = ~1.8–2.4 seconds per beat!).
+- **CRITICAL FOR 1-TAKE CONTINUOUS VOICEOVER**: Joining all 25 `scenes[i].narration` strings with spaces MUST reproduce your smooth `fullScript` in exact word order!
+- Do NOT put artificial periods at the end of mid-sentence beat slices (only keep natural punctuation from `fullScript`). Beat 24 MUST end with `.` / `?` / `!`, and Beat 25 MUST be `"{STANDARD_OUTRO}"`.
+
+{format_block}
 
 NON-NEGOTIABLE VISUAL & WORD-SYNC RULES:
 1. **MANDATORY HUMAN FIGURES + OTHER ELEMENTS IN EVERY SINGLE BEAT**:
-   - EVERY beat's `visualAction` MUST feature **at least one expressive human figure** (researcher, shopper, everyday person, presenter, crowd) **actively interacting with concrete story elements & props** (storefronts, phones, charts, glowing orbs, speech bubbles, notebooks, giant stamps, meters, clocks, icons).
-   - NEVER write an abstract-only beat with just floating boxes, shapes, or symbols without human characters!
-2. Every beat MUST have ONE specific, literal `visualAction` directly illustrating the exact words spoken in THAT beat!
-   - Example: If narration says "4 studies tested this", `visualAction` MUST show a researcher plus 4 distinct human participants/props popping in one by one!
-   - Example: If narration says "cold robotic replies failed", `visualAction` MUST show a frustrated customer next to a cold bot with a red cross (✕) stamping above it!
-   - Example: If narration says "trust went up", `visualAction` MUST show smiling humans with a rising trust meter & glowing hearts!
-3. Every beat MUST have a bold 1-3 word `topStamp` in ALL CAPS (e.g. "IN 2012", "4 STUDIES", "WHAT FAILED", "TRUST ↑", "TAKEAWAY").
+   - EVERY beat's `visualAction` MUST feature **at least one expressive human figure** (shopper, barista, founder, researcher, friend, crowd) **actively interacting with concrete story props** from your `concreteExample` (phones, coffee cups, checkout screens, menus, storefronts, speech bubbles, giant stamps, meters, clocks).
+   - NEVER write an abstract-only beat without human characters!
+2. Every beat MUST have ONE specific, literal `visualAction` acting out the exact words spoken in THAT beat!
+3. Every beat MUST have a bold 1-3 word `topStamp` in ALL CAPS (e.g. "OPTION A OR B?", "PICTURE THIS", "IN 2023", "WHAT FAILED", "TRUST ↑", "STEAL THIS").
 4. Every beat MUST include 1 to 3 `popCues`:
    - `triggerWord`: an EXACT word that appears in that beat's `narration` (case-insensitive)
-   - `label`: short 1-word or symbol pop-in badge ("1", "2", "✓", "✕", "♥", "2023", "+")
-   - `sfx`: `"pop"` (element appears), `"ding"` (positive proof/result), `"cross"` (rejected/failed/X mark), or `"whoosh"` (comparison/transition)
+   - `label`: short 1-word or symbol pop-in badge ("A", "B", "✓", "✕", "♥", "2023", "+")
+   - `sfx`: `"pop"` | `"ding"` | `"cross"` | `"whoosh"`
 5. Choose `visualCue` from: `human_chat`, `crowd_row`, `split_compare`, `cross_out`, `meter_rise`, `experiment_lab`, `lightbulb_action`, `crowd_celebrate`, `badge_stamp`, `outro_wave`.
 
-Return ONLY valid JSON:
+Return ONLY valid JSON (notice `concreteExample` and `fullScript` come FIRST before `scenes`!):
 {{
+  "concreteExample": "One vivid everyday object/moment anchoring the story",
+  "fullScript": "One smooth, connected 120-145 word spoken script ending with {STANDARD_OUTRO}",
   "youtubeTitle": "Clear catchy title under 75 chars ending with #Shorts",
   "captionDescription": "2-3 simple sentences naming researchers, year, and source",
   "hashtags": ["#MarketingScience", "#ConsumerPsychology", "#Shorts", "#Reels", "#Probit"],
@@ -419,11 +511,11 @@ Return ONLY valid JSON:
       "sceneNumber": 1,
       "role": "intro",
       "headline": "...",
-      "topStamp": "IN 2023",
+      "topStamp": "PICTURE THIS",
       "visualCue": "human_chat",
       "visualAction": "...",
       "statCallout": "",
-      "popCues": [{{"triggerWord": "2023", "label": "2023", "sfx": "pop"}}],
+      "popCues": [{{"triggerWord": "...", "label": "★", "sfx": "pop"}}],
       "narration": "..."
     }}
   ]
@@ -435,7 +527,7 @@ Return ONLY valid JSON:
 
         client = genai.Client(api_key=api_key, http_options={"timeout": 90000})
     except Exception as exc:
-        logger.warning(f"Gemini client unavailable ({exc}); using deterministic 12-beat fallback.")
+        logger.warning(f"Gemini client unavailable ({exc}); using deterministic 25-beat fallback.")
         return _build_fallback_storyboard(concept, style, day_number)
 
     for model_id in SCRIPT_MODELS:
@@ -453,12 +545,11 @@ Return ONLY valid JSON:
                 scenes = [StoryScene(**s) for s in raw["scenes"]]
                 if len(scenes) < 20 or len(scenes) > 28:
                     raise ValueError(f"Expected ~25 rapid visual beats (20-28), got {len(scenes)}")
-                # Ensure numbering & exact outro narration
-                for idx, sc in enumerate(scenes, start=1):
-                    sc.sceneNumber = idx
-                scenes[-1].role = "outro"
-                scenes[-1].narration = STANDARD_OUTRO
-                logger.info(f"Generated {len(scenes)}-beat word-synced storyboard with {model_id}.")
+                final_scenes, joined_script = _finalize_continuous_beats(scenes)
+                logger.info(
+                    f"Generated {len(final_scenes)}-beat continuous storyboard "
+                    f"(format={script_format}, words={len(joined_script.split())}) with {model_id}."
+                )
                 return VideoStoryboard(
                     conceptId=concept.get("id", "unknown"),
                     title=concept.get("title", "Marketing Research"),
@@ -466,11 +557,14 @@ Return ONLY valid JSON:
                     styleName=style["name"],
                     dayNumber=day_number,
                     totalStyles=total_styles,
+                    scriptFormat=script_format,
+                    concreteExample=str(raw.get("concreteExample") or "").strip(),
+                    fullScript=joined_script,
                     citation=citation,
                     youtubeTitle=raw.get("youtubeTitle", f"{concept.get('title', 'Marketing Study')[:70]} #Shorts"),
                     captionDescription=raw.get("captionDescription", ""),
                     hashtags=raw.get("hashtags", ["#MarketingScience", "#Shorts", "#Reels", "#Probit"]),
-                    scenes=scenes,
+                    scenes=final_scenes,
                 )
             except Exception as exc:
                 logger.warning(
@@ -481,7 +575,7 @@ Return ONLY valid JSON:
                     continue
                 break
 
-    logger.warning("All Gemini models failed; using deterministic 12-beat fallback storyboard.")
+    logger.warning("All Gemini models failed; using deterministic 25-beat fallback storyboard.")
     return _build_fallback_storyboard(concept, style, day_number)
 
 
@@ -597,6 +691,8 @@ def _build_fallback_trend_storyboard(
         ),
     ]
 
+    final_scenes, joined_script = _finalize_continuous_beats(_expand_to_25_beats(scenes, target=25))
+
     return VideoStoryboard(
         conceptId=str(idea.get("id") or "sunday_trend"),
         title=title,
@@ -604,6 +700,9 @@ def _build_fallback_trend_storyboard(
         styleName=style["name"],
         dayNumber=day_number,
         totalStyles=total_styles,
+        scriptFormat="sunday_trend",
+        concreteExample=f"A creator filming a 60-second Reel inspired by {source_name}",
+        fullScript=joined_script,
         citation=citation,
         youtubeTitle=f"{title[:70]} #Shorts",
         captionDescription=(
@@ -612,7 +711,7 @@ def _build_fallback_trend_storyboard(
             f"Day {day_number}/{total_styles} • {style['name']} Animation Style"
         ),
         hashtags=["#MarketingTrends", "#ConsumerPsychology", "#SundayWildcard", "#Shorts", "#Reels", "#Probit"],
-        scenes=_expand_to_25_beats(scenes, target=25),
+        scenes=final_scenes,
     )
 
 
@@ -629,7 +728,7 @@ def generate_trend_storyboard(
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
-        logger.warning("GEMINI_API_KEY not found; using deterministic 12-beat Sunday Trend fallback.")
+        logger.warning("GEMINI_API_KEY not found; using deterministic 25-beat Sunday Trend fallback.")
         return _build_fallback_trend_storyboard(idea, style, day_number)
 
     source_name = str(idea.get("subSource") or idea.get("source") or "Viral Trend")
@@ -639,7 +738,6 @@ def generate_trend_storyboard(
     skill_block = f"\n{skill_context}\n" if skill_context else ""
 
     prompt = f"""You are a viral animated explainer & creative director creating Probit's **Sunday Wildcard Video** (a 60-second animated breakdown of the week's #1 unconventional idea in **video direction, reelography, cuts/angles/scripts for a predetermined vibe — funny, motivational, sales/buy, or likes/comments/virality — content strategy, ad campaigns, filmography, storytelling & creativity**).
-Break this greenlit trend idea into **EXACTLY 25 rapid visual beats** (total 125-155 words across all 25 beats, **4-7 words per beat = 1.8-2.4 seconds per beat!**).
 {skill_block}
 GREENLIT SUNDAY TREND IDEA (ONLY use facts grounded here — never invent fake statistics!):
 - Title: {idea.get('title')}
@@ -652,27 +750,34 @@ GREENLIT SUNDAY TREND IDEA (ONLY use facts grounded here — never invent fake s
 - Takeaway: {idea.get('takeaway')}
 - Animation style today: Day {day_number}/{total_styles} - {style['name']} ({style['category']}, engine={style.get('engine', 'canvas2d')})
 
+3-STEP WRITE-WHOLE-THEN-SLICE PROCESS (STRICTLY FOLLOW IN ORDER!):
+1. **`concreteExample`**: Pick ONE vivid real-world shoot/reel/ad scene (e.g., a creator setting up a tripod in a bedroom, a founder filming a product hook, an editor cutting a 3-second intro) that anchors the entire script.
+2. **`fullScript`**: Write ONE smooth, natural, connected ~130-word spoken script (120–145 words total, ending with `"{STANDARD_OUTRO}"`) written like explaining to a creative friend over coffee. Hook the viewer inside the creative problem FIRST (do NOT open sentence 1 with "This week on Reddit..."), then naturally credit `{source_name}` in ONE brief beat mid-story!
+3. **`scenes`**: Slice that EXACT `fullScript` sequentially in exact word order into **EXACTLY 25 rapid visual beats** (4–7 words per beat = ~1.8–2.4 seconds per beat) WITHOUT adding periods mid-sentence, so a 1-take continuous voiceover flows effortlessly across all 25 rapid visual cuts!
+
 MANDATORY SIMPLE-ENGLISH STORY FLOW (across EXACTLY 25 rapid beats):
-- Beats 1-5 (`role="intro"`): Ultra-snappy scroll-stopping hook naming the target vibe/creative problem + crediting where creators/marketers are talking about this ({source_name}).
-- Beats 6-11 (`role="what_happened"`): Break down the exact unconventional video structure, cuts, camera angles, script formula, or campaign move beat by beat!
+- Beats 1-5 (`role="intro"`): Ultra-snappy scroll-stopping hook naming the target vibe/creative problem inside your concrete scene.
+- Beats 6-11 (`role="what_happened"`): Naturally credit `{source_name}` in 1 quick beat, then break down the exact unconventional video structure, cuts, camera angles, script formula, or campaign move!
 - Beats 12-19 (`role="findings"`): Show WHY it works psychologically (fast visual contrasts between the boring default vs. the winning creative/direction choice!).
-- Beats 20-24 (`role="takeaway"`): Clear, immediately usable blueprint creators can copy on their very next shoot/reel/campaign.
+- Beats 20-24 (`role="takeaway"`): Clear, immediately usable blueprint creators can copy on their very next shoot/reel/campaign (Beat 24 ends with `.`).
 - Beat 25 (`role="outro"`): `narration` MUST be exactly: "{STANDARD_OUTRO}"
 
 NON-NEGOTIABLE VISUAL & WORD-SYNC RULES:
 1. **MANDATORY HUMAN FIGURES + OTHER ELEMENTS IN EVERY SINGLE BEAT**:
-   - EVERY beat's `visualAction` MUST feature **at least one expressive human figure** (creator, shopper, everyday person, founder, crowd) **actively interacting with concrete story props/elements** (phones, storefronts, charts, glowing orbs, speech bubbles, giant stamps, meters, clocks, icons).
+   - EVERY beat's `visualAction` MUST feature **at least one expressive human figure** (creator, director, shopper, everyday person, founder, crowd) **actively interacting with concrete story props/elements** (phones, cameras, tripods, storefronts, editing timelines, speech bubbles, giant stamps, meters, clocks, icons).
    - NEVER write an abstract-only beat without human characters!
 2. Every beat MUST have ONE specific, literal `visualAction` acting out the exact words spoken in THAT beat.
-3. Every beat MUST have a bold 1-3 word `topStamp` in ALL CAPS (e.g. "SUNDAY PICK", "PLOT TWIST", "WHY IT WORKS", "TAKEAWAY").
+3. Every beat MUST have a bold 1-3 word `topStamp` in ALL CAPS (e.g. "SUNDAY PICK", "PLOT TWIST", "WHY IT WORKS", "STEAL THIS").
 4. Every beat MUST include 1 to 3 `popCues`:
    - `triggerWord`: an EXACT word appearing in that beat's `narration` (case-insensitive)
    - `label`: short 1-word or symbol badge ("1", "✓", "✕", "♥", "HOT", "↑")
    - `sfx`: `"pop"` | `"ding"` | `"cross"` | `"whoosh"`
 5. Choose `visualCue` from: `human_chat`, `crowd_row`, `split_compare`, `cross_out`, `meter_rise`, `experiment_lab`, `lightbulb_action`, `crowd_celebrate`, `badge_stamp`, `outro_wave`.
 
-Return ONLY valid JSON:
+Return ONLY valid JSON (`concreteExample` and `fullScript` FIRST before `scenes`!):
 {{
+  "concreteExample": "One vivid real-world shoot/reel/campaign scene anchoring the video",
+  "fullScript": "One smooth, connected 120-145 word spoken script ending with {STANDARD_OUTRO}",
   "youtubeTitle": "Punchy viral title under 75 chars ending with #Shorts",
   "captionDescription": "2-3 crisp sentences crediting the trend source and unconventional takeaway",
   "hashtags": ["#MarketingTrends", "#ConsumerPsychology", "#SundayWildcard", "#Shorts", "#Reels", "#Probit"],
@@ -696,7 +801,7 @@ Return ONLY valid JSON:
         from google.genai import types
         client = genai.Client(api_key=api_key, http_options={"timeout": 90000})
     except Exception as exc:
-        logger.warning(f"Gemini client unavailable ({exc}); using deterministic 12-beat Sunday Trend fallback.")
+        logger.warning(f"Gemini client unavailable ({exc}); using deterministic 25-beat Sunday Trend fallback.")
         return _build_fallback_trend_storyboard(idea, style, day_number)
 
     for model_id in SCRIPT_MODELS:
@@ -714,11 +819,11 @@ Return ONLY valid JSON:
                 scenes = [StoryScene(**s) for s in raw["scenes"]]
                 if len(scenes) < 20 or len(scenes) > 28:
                     raise ValueError(f"Expected ~25 rapid visual beats (20-28), got {len(scenes)}")
-                for idx, sc in enumerate(scenes, start=1):
-                    sc.sceneNumber = idx
-                scenes[-1].role = "outro"
-                scenes[-1].narration = STANDARD_OUTRO
-                logger.info(f"Generated {len(scenes)}-beat Sunday Trend storyboard with {model_id}.")
+                final_scenes, joined_script = _finalize_continuous_beats(scenes)
+                logger.info(
+                    f"Generated {len(final_scenes)}-beat continuous Sunday Trend storyboard "
+                    f"(words={len(joined_script.split())}) with {model_id}."
+                )
                 return VideoStoryboard(
                     conceptId=str(idea.get("id") or "sunday_trend"),
                     title=str(idea.get("title") or "Sunday Trend Breakdown"),
@@ -726,11 +831,14 @@ Return ONLY valid JSON:
                     styleName=style["name"],
                     dayNumber=day_number,
                     totalStyles=total_styles,
+                    scriptFormat="sunday_trend",
+                    concreteExample=str(raw.get("concreteExample") or "").strip(),
+                    fullScript=joined_script,
                     citation=citation,
                     youtubeTitle=raw.get("youtubeTitle", f"{str(idea.get('title', 'Sunday Trend'))[:70]} #Shorts"),
                     captionDescription=raw.get("captionDescription", ""),
                     hashtags=raw.get("hashtags", ["#MarketingTrends", "#SundayWildcard", "#Shorts", "#Reels", "#Probit"]),
-                    scenes=scenes,
+                    scenes=final_scenes,
                 )
             except Exception as exc:
                 logger.warning(f"Sunday Trend storyboard with {model_id} (attempt {attempt}/2) failed ({exc}).")
@@ -739,5 +847,5 @@ Return ONLY valid JSON:
                     continue
                 break
 
-    logger.warning("All Gemini models failed for Sunday Trend storyboard; using deterministic 12-beat fallback.")
+    logger.warning("All Gemini models failed for Sunday Trend storyboard; using deterministic 25-beat fallback.")
     return _build_fallback_trend_storyboard(idea, style, day_number)

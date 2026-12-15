@@ -22,4 +22,4 @@ description: Probit Sunday Wildcard Trend Video check-in & greenlight protocol p
 
 4. **Non-Negotiable Video Standards (Never Break)**:
    - Monday–Saturday = Research paper summary videos; **Sunday = User-greenlit Trend Idea video** (never post a research paper on Sunday).
-   - Every single video (Mon–Sun) MUST maintain: **25 Rapid Visual Beats**, **Audio-First**, **Cue-Synced AI Animation Coding**, and **mandatory human figures + concrete story elements in every beat**, rendered full-bleed `1080×1920` via deterministic frame capture.
+   - Every single video (Mon–Sun) MUST maintain: **25 Rapid Visual Beats**, **1-Take Continuous TTS Voiceover** snapped onto exact word timestamps, **Write-Whole-Then-Slice** (~130-word conversational script written first, then sliced into 25 beats), **50% Format A (Everyday Moment) / 50% Format B (A/B Quiz)** per week on Mon–Sat, **Mandatory Concrete Real-World Example** (zero academic jargon), **Study Credit Mid-Story** (after hook, never sentence 1), **Cue-Synced AI Animation Coding**, and **mandatory human figures + concrete story elements in every beat**, rendered full-bleed `1080×1920` via deterministic frame capture.

@@ -12,6 +12,7 @@ Pipeline:
 """
 
 import asyncio
+import difflib
 import html
 import json
 import logging
@@ -36,11 +37,11 @@ FALLBACK_VOICES = [
 ]
 
 
-def _get_audio_duration(audio_path: Path) -> float:
-    """Return audio duration in seconds via ffprobe (fallback to 3.5s if unavailable)."""
+def _get_audio_duration(audio_path: Path, fallback_duration: float = 3.5) -> float:
+    """Return audio duration in seconds via ffprobe (falling back to fallback_duration if unavailable)."""
     ffprobe = shutil.which("ffprobe")
     if not ffprobe or not audio_path.exists():
-        return 3.5
+        return max(1.4, float(fallback_duration))
     try:
         cmd = [
             ffprobe,
@@ -52,7 +53,7 @@ def _get_audio_duration(audio_path: Path) -> float:
         out = subprocess.check_output(cmd, text=True).strip()
         return max(1.4, float(out))
     except Exception:
-        return 3.5
+        return max(1.4, float(fallback_duration))
 
 
 async def _synthesize_scene_audio_with_words(
@@ -70,7 +71,7 @@ async def _synthesize_scene_audio_with_words(
         attempts = 3 if v_idx == 0 else 2
         for attempt in range(1, attempts + 1):
             try:
-                communicate = edge_tts.Communicate(text=text, voice=active_voice, rate="+6%")
+                communicate = edge_tts.Communicate(text=text, voice=active_voice, rate="+4%")
                 word_timings: List[Dict[str, Any]] = []
                 audio_bytes = bytearray()
                 async for chunk in communicate.stream():
@@ -174,53 +175,169 @@ def resolve_beat_timings(
     return beat_timings, global_sfx_events
 
 
+def _align_global_words_to_beats(
+    scenes: List[Any],
+    global_words: List[Dict[str, Any]],
+    total_duration: float,
+) -> Tuple[List[float], List[List[Dict[str, Any]]]]:
+    """Snap N rapid visual beats onto exact WordBoundary timestamps from a single 1-take TTS track.
+
+    Uses monotonic SequenceMatcher anchor alignment so hyphenated words, numbers (e.g. '1,200'),
+    and contractions never cause timing drift across 25 beats.
+    """
+    n_beats = len(scenes)
+    if n_beats == 0:
+        return [], []
+
+    total_duration = max(1.0, float(total_duration))
+
+    # Proportional fallback when WordBoundary stream is empty
+    if not global_words:
+        weights = [max(1, len((s.narration or "").split())) for s in scenes]
+        w_sum = sum(weights) or n_beats
+        durations = [round(total_duration * (w / w_sum), 3) for w in weights]
+        if durations:
+            durations[-1] = round(max(0.4, total_duration - sum(durations[:-1])), 3)
+        per_beat_words = [
+            _estimate_word_timings(s.narration, d) for s, d in zip(scenes, durations)
+        ]
+        return durations, per_beat_words
+
+    # 1. Flatten normalized alphanumeric tokens across all beats
+    flat_script_tokens: List[str] = []
+    beat_token_ranges: List[Tuple[int, int]] = []
+    for sc in scenes:
+        start_idx = len(flat_script_tokens)
+        toks = [t for t in (_norm_token(p) for p in re.findall(r"[A-Za-z0-9]+", sc.narration or "")) if t]
+        flat_script_tokens.extend(toks)
+        beat_token_ranges.append((start_idx, len(flat_script_tokens)))
+
+    # 2. Flatten normalized tokens from edge-tts global_words, keeping index back to global_words
+    flat_tts_tokens: List[str] = []
+    tts_tok_to_gw: List[int] = []
+    for gw_idx, gw in enumerate(global_words):
+        parts = [t for t in (_norm_token(p) for p in re.findall(r"[A-Za-z0-9]+", str(gw.get("word", "")))) if t]
+        if not parts:
+            parts = [_norm_token(str(gw.get("word", "")))]
+        for p in parts:
+            if p:
+                flat_tts_tokens.append(p)
+                tts_tok_to_gw.append(gw_idx)
+
+    # 3. Monotonic anchor matching via SequenceMatcher
+    matcher = difflib.SequenceMatcher(None, flat_script_tokens, flat_tts_tokens, autojunk=False)
+    script_pos_to_time: Dict[int, float] = {}
+    for block in matcher.get_matching_blocks():
+        for off in range(block.size):
+            gw_idx = tts_tok_to_gw[block.b + off]
+            script_pos_to_time[block.a + off] = float(global_words[gw_idx]["start"])
+
+    total_script_toks = max(1, len(flat_script_tokens))
+    sorted_anchors = sorted(script_pos_to_time.items())
+
+    def _lookup_or_interpolate_time(script_pos: int) -> float:
+        if script_pos in script_pos_to_time:
+            return script_pos_to_time[script_pos]
+        prev_pos, prev_t = 0, 0.0
+        next_pos, next_t = total_script_toks, total_duration
+        for apos, at in sorted_anchors:
+            if apos <= script_pos:
+                prev_pos, prev_t = apos, at
+            elif apos > script_pos:
+                next_pos, next_t = apos, at
+                break
+        if next_pos <= prev_pos:
+            return prev_t
+        frac = (script_pos - prev_pos) / float(next_pos - prev_pos)
+        return prev_t + frac * max(0.0, next_t - prev_t)
+
+    # 4. Determine exact start timestamp for each beat
+    raw_starts: List[float] = [0.0]
+    for i in range(1, n_beats):
+        b_start_tok, _ = beat_token_ranges[i]
+        raw_starts.append(_lookup_or_interpolate_time(b_start_tok))
+
+    # 5. Enforce strict monotonicity & minimum sensible beat window
+    min_beat = min(0.35, total_duration / max(1, n_beats * 2))
+    beat_starts: List[float] = [0.0]
+    for i in range(1, n_beats):
+        lo = beat_starts[i - 1] + min_beat
+        hi = total_duration - min_beat * (n_beats - i)
+        t_val = raw_starts[i]
+        if hi < lo:
+            t_val = lo
+        else:
+            t_val = max(lo, min(hi, t_val))
+        beat_starts.append(round(t_val, 3))
+
+    beat_ends: List[float] = beat_starts[1:] + [round(total_duration, 3)]
+    durations: List[float] = [round(max(0.25, e - s), 3) for s, e in zip(beat_starts, beat_ends)]
+
+    # 6. Slice global_words into each beat's local timeline [0..dur]
+    per_beat_words: List[List[Dict[str, Any]]] = [[] for _ in range(n_beats)]
+    eps = 0.015  # keeps a beat's exact first word inside that beat
+    for gw in global_words:
+        w_start = float(gw["start"])
+        w_end = float(gw["end"])
+        target_i = n_beats - 1
+        for i in range(n_beats):
+            if i == n_beats - 1 or w_start < beat_ends[i] - eps:
+                target_i = i
+                break
+        b_s = beat_starts[target_i]
+        dur = durations[target_i]
+        local_s = round(max(0.0, min(dur - 0.02, w_start - b_s)), 3)
+        local_e = round(max(local_s + 0.06, min(dur, w_end - b_s)), 3)
+        per_beat_words[target_i].append({
+            "word": str(gw["word"]),
+            "start": local_s,
+            "end": local_e,
+        })
+
+    for i, sc in enumerate(scenes):
+        if not per_beat_words[i]:
+            per_beat_words[i] = _estimate_word_timings(sc.narration, durations[i])
+
+    return durations, per_beat_words
+
+
 def synthesize_voiceover(
     storyboard: VideoStoryboard,
     work_dir: Path,
     voice: str = DEFAULT_VOICE,
 ) -> Tuple[Path, List[float], List[List[Dict[str, Any]]]]:
-    """Generate per-beat MP3s, capture WordBoundary timestamps, and concatenate into one track."""
+    """Record the entire script in ONE continuous 1-take TTS track and snap all 25 beats to exact WordBoundary timestamps."""
     work_dir.mkdir(parents=True, exist_ok=True)
-    scene_paths: List[Path] = []
-    durations: List[float] = []
-    all_word_timings: List[List[Dict[str, Any]]] = []
-
-    async def _run_all():
-        for scene in storyboard.scenes:
-            mp3_path = work_dir / f"beat_{scene.sceneNumber:02d}.mp3"
-            wt = await _synthesize_scene_audio_with_words(scene.narration, mp3_path, voice=voice)
-            scene_paths.append(mp3_path)
-            all_word_timings.append(wt)
-
-    asyncio.run(_run_all())
-
-    for p in scene_paths:
-        durations.append(_get_audio_duration(p))
-
-    concat_list = work_dir / "concat.txt"
-    with open(concat_list, "w", encoding="utf-8") as f:
-        for p in scene_paths:
-            escaped = str(p.resolve()).replace("\\", "/").replace("'", "'\\''")
-            f.write(f"file '{escaped}'\n")
-
     full_audio = work_dir / "voiceover.mp3"
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg:
-        subprocess.run(
-            [
-                ffmpeg, "-y",
-                "-f", "concat", "-safe", "0",
-                "-i", str(concat_list),
-                "-c", "copy",
-                str(full_audio),
-            ],
-            check=True,
-            capture_output=True,
-        )
-    else:
-        shutil.copyfile(scene_paths[0], full_audio)
 
-    return full_audio, durations, all_word_timings
+    # Build one seamless continuous spoken script from all beat narrations
+    parts: List[str] = []
+    for idx, scene in enumerate(storyboard.scenes):
+        chunk = re.sub(r"\s+", " ", (scene.narration or "").strip())
+        if not chunk:
+            continue
+        # Ensure clean pause right before the final outro CTA beat
+        if idx == len(storyboard.scenes) - 2 and chunk[-1] not in ".!?":
+            chunk += "."
+        parts.append(chunk)
+    full_script = " ".join(parts)
+
+    global_words = asyncio.run(
+        _synthesize_scene_audio_with_words(full_script, full_audio, voice=voice)
+    )
+    tts_tail = (float(global_words[-1]["end"]) + 0.35) if global_words else max(15.0, len(full_script.split()) / 2.6)
+    total_duration = _get_audio_duration(full_audio, fallback_duration=tts_tail)
+    # Guard against corrupt probe values shorter than the spoken TTS stream
+    if global_words and total_duration < float(global_words[-1]["end"]):
+        total_duration = tts_tail
+    durations, per_beat_word_timings = _align_global_words_to_beats(
+        storyboard.scenes, global_words, total_duration
+    )
+    logger.info(
+        f"1-take continuous voiceover synthesized: {total_duration:.2f}s, "
+        f"{len(global_words)} TTS word boundaries snapped across {len(durations)} rapid beats."
+    )
+    return full_audio, durations, per_beat_word_timings
 
 
 def mix_sound_design(
